@@ -2,11 +2,13 @@
 
 ``docs/DESIGN.md`` section 18. The objective is Remark 4.1 item 3 with
 ``w = 1/(ask - bid)``. The weight ``eps`` on the distance from the mid
-defaults to ``DEFAULT_EPS = 0.01``; the paper's small value is ``PAPER_EPS = 1e-8``
-(see ``SanosFitter``). ``omega = 0`` is the default.
-``omega = 1`` is solved and labelled not guaranteed. Out-of-the-money quotes
-only. A call and a put at one normalised strike become one row, keeping the
-tighter bid and the tighter ask.
+defaults to the paper's recommended value, ``DEFAULT_EPS = PAPER_EPS = 1e-8``.
+``HELDOUT_EPS = 0.01`` is an opt-in that reduces beyond-last-quote bias on
+synthetic leave-strikes-out books; pass ``SanosFitter(eps=HELDOUT_EPS)``.
+See ``SanosFitter`` and ``docs/notes/sanos_heldout_eps.md``. ``omega = 0`` is
+the default. ``omega = 1`` is solved and labelled not guaranteed.
+Out-of-the-money quotes only. A call and a put at one normalised strike
+become one row, keeping the tighter bid and the tighter ask.
 """
 
 from __future__ import annotations
@@ -24,12 +26,20 @@ from volsurface.fit._lp import ConstraintList, solve_linear
 from volsurface.surface.sanos import SanosSurface, black_call
 
 PAPER_EPS = 1e-8
-"""A negligible mid weight: any point inside the bid/ask is then about equally good."""
-DEFAULT_EPS = 0.01
-"""Mid weight used by default. With ``PAPER_EPS`` the linear programme has a large optimal face, and the
-solver returns a point that sits at the ask edge of the outermost quotes; held-out strikes beyond the last
-quote are then over-priced by about 10 percent. A mid weight of 1e-3 to 1 removes that and costs nothing
-in sample (``docs/notes/sanos_heldout_eps.md``)."""
+"""The mid weight recommended in Remark 4.1 item 3. Any point inside the bid/ask is then about equally good."""
+
+DEFAULT_EPS = PAPER_EPS
+"""Default mid weight, equal to ``PAPER_EPS``. Existing callers keep the paper setting."""
+
+HELDOUT_EPS = 0.01
+"""Opt-in mid weight that reduces beyond-last-quote bias on synthetic leave-strikes-out books.
+
+With ``PAPER_EPS`` the linear programme has a large optimal face, and the
+solver returns a point that sits at the ask edge of the outermost quotes;
+held-out strikes beyond the last quote are then over-priced by about 10
+percent. A mid weight of 1e-3 to 1 removes that and costs nothing in sample.
+Pass ``SanosFitter(eps=HELDOUT_EPS)``. See ``docs/notes/sanos_heldout_eps.md``.
+"""
 
 
 def project_marginal(weights: np.ndarray, strikes: np.ndarray) -> tuple[np.ndarray, float]:
@@ -232,11 +242,12 @@ class SanosFitter:
     strike is inserted. It is stored on ``FitResult.detail``.
 
     ``eps`` is the weight of the distance from the mid in the objective
-    ``sum w (eps |C - c| + max(C - A, 0) + max(B - C, 0))``. The paper's
-    Remark 4.1 item 3 recommends a tiny value (``PAPER_EPS``, 1e-8). The default is
-    ``DEFAULT_EPS``, which keeps the fit inside every bid/ask it can reach and,
-    among those fits, picks the one nearest the mids. Pass ``eps=PAPER_EPS`` for
-    the paper's setting.
+    ``sum w (eps |C - c| + max(C - A, 0) + max(B - C, 0))``. The default is
+    ``DEFAULT_EPS``, which equals the paper's recommended value
+    ``PAPER_EPS`` (1e-8, Remark 4.1 item 3). Pass ``eps=HELDOUT_EPS`` (0.01)
+    to pull the fit towards the mid among the in-spread solutions; that
+    setting reduces beyond-last-quote bias on synthetic leave-strikes-out
+    books (``docs/notes/sanos_heldout_eps.md``).
 
     The default solver is the HiGHS interior point method with crossover
     off. On the smooth SPX book the simplex run returns HiGHS status 15

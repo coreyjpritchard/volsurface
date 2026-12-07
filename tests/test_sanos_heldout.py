@@ -1,9 +1,10 @@
 """SANOS leave-strikes-out regression. Synthetic books only.
 
-With a negligible mid weight (the paper's ``PAPER_EPS``) the linear programme has a large optimal face. The solver
-returns a point at the ask edge of the outermost quotes, and held-out strikes beyond the last remaining quote are
-over-priced by about 10 percent. The default ``DEFAULT_EPS`` picks the in-spread fit nearest the mids instead.
-``docs/notes/sanos_heldout_eps.md`` has the benchmark behind these thresholds.
+The default mid weight is the paper's ``PAPER_EPS``. With that setting the linear programme
+has a large optimal face: the solver returns a point at the ask edge of the outermost quotes,
+and held-out strikes beyond the last remaining quote are over-priced by about 10 percent.
+``HELDOUT_EPS`` is an opt-in that pulls the fit towards the mid and raises the beyond-last-quote
+in-spread share. ``docs/notes/sanos_heldout_eps.md`` has the benchmark behind these thresholds.
 """
 
 import datetime as dt
@@ -15,7 +16,7 @@ import pytest
 from volsurface import bs
 from volsurface.arbitrage import check_surface
 from volsurface.core.types import ArbTol, MarketData
-from volsurface.fit.sanos import DEFAULT_EPS, PAPER_EPS, SanosFitter
+from volsurface.fit.sanos import DEFAULT_EPS, HELDOUT_EPS, PAPER_EPS, SanosFitter
 from volsurface.models.heston import Heston
 
 _FORWARD = 100.0
@@ -84,16 +85,29 @@ def _normalised_bounds(quotes: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return quotes["bid"].to_numpy() / _FORWARD + parity, quotes["ask"].to_numpy() / _FORWARD + parity
 
 
-def _share_in_spread(surface, quotes: pd.DataFrame) -> float:
+def _in_spread(surface, quotes: pd.DataFrame) -> np.ndarray:
     lo, hi = _normalised_bounds(quotes)
-    model = np.array([float(surface.call([t], [k])[0, 0]) for t, k in zip(quotes["T"], quotes["k"], strict=True)])
-    return float(np.mean((model >= lo - 1e-10) & (model <= hi + 1e-10)))
+    model = np.array(
+        [float(surface.call([t], [k])[0, 0]) for t, k in zip(quotes["T"], quotes["k"], strict=True)]
+    )
+    return (model >= lo - 1e-10) & (model <= hi + 1e-10)
+
+
+def _beyond_last_quote(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
+    """True where a held-out strike lies outside the remaining training strikes of its expiry."""
+    lo = train.groupby("T")["K"].min()
+    hi = train.groupby("T")["K"].max()
+    return (test["K"].to_numpy() < lo.loc[test["T"]].to_numpy() - 1e-9) | (
+        test["K"].to_numpy() > hi.loc[test["T"]].to_numpy() + 1e-9
+    )
 
 
 def _edge_position(surface, quotes: pd.DataFrame) -> float:
     """Mean |model - mid| / half-spread of the outermost training quote on each side of each expiry."""
     lo, hi = _normalised_bounds(quotes)
-    model = np.array([float(surface.call([t], [k])[0, 0]) for t, k in zip(quotes["T"], quotes["k"], strict=True)])
+    model = np.array(
+        [float(surface.call([t], [k])[0, 0]) for t, k in zip(quotes["T"], quotes["k"], strict=True)]
+    )
     position = np.abs(model - 0.5 * (lo + hi)) / (0.5 * (hi - lo))
     ends = []
     for _, index in quotes.groupby("T").groups.items():
@@ -102,39 +116,55 @@ def _edge_position(surface, quotes: pd.DataFrame) -> float:
     return float(np.mean(position[ends]))
 
 
-def _fit_all(kind: str, eps: float, eta: float = 0.25):
-    shares, edges = [], []
+def _fit_heldout(kind: str, eps: float, eta: float = 0.25):
+    """Mean beyond-last-quote in-spread share, edge position, and overall held-out share."""
+    beyond, edges, overall = [], [], []
+    n_beyond = 0
     for seed in _SEEDS:
         quotes, held = _book(kind, seed)
         train, test = quotes[~held].reset_index(drop=True), quotes[held].reset_index(drop=True)
         surface = SanosFitter(eta=eta, eps=eps).fit(_market(train)).surface
-        shares.append(_share_in_spread(surface, test))
+        inside = _in_spread(surface, test)
+        mask = _beyond_last_quote(train, test)
+        n_beyond += int(mask.sum())
+        if mask.any():
+            beyond.append(float(inside[mask].mean()))
+        overall.append(float(inside.mean()))
         edges.append(_edge_position(surface, train))
-    return float(np.mean(shares)), float(np.mean(edges))
+    if not beyond:
+        raise AssertionError("these seeds left no held-out strike beyond the last remaining quote")
+    return float(np.mean(beyond)), float(np.mean(edges)), float(np.mean(overall)), n_beyond
 
 
 @pytest.mark.parametrize("kind", ["bs", "heston"])
-def test_default_mid_weight_keeps_outermost_quotes_off_the_spread_edge(kind):
-    default_share, default_edge = _fit_all(kind, DEFAULT_EPS)
-    paper_share, paper_edge = _fit_all(kind, PAPER_EPS)
-    # Measured on these seeds: edge position 0.0 against 0.66 to 0.77; held-out share 0.986 against 0.91.
-    assert default_edge < 0.2
+def test_heldout_eps_improves_beyond_last_quote_in_spread(kind):
+    """The opt-in mid weight raises the beyond-last-quote held-out share over the paper default."""
+    opt_beyond, opt_edge, opt_all, n_beyond = _fit_heldout(kind, HELDOUT_EPS)
+    paper_beyond, paper_edge, paper_all, _ = _fit_heldout(kind, DEFAULT_EPS)
+    # Measured on these seeds at noise 0.5 percent and a 2 percent half-spread, eta 0.25:
+    # beyond-last-quote share rises from well below 0.3 to well above 0.7; edge position
+    # falls from 0.66-0.77 to about 0. Measured n_beyond is about 20 over six seeds.
+    assert n_beyond >= 10
     assert paper_edge > 0.4
-    assert default_share >= 0.95
-    assert default_share >= paper_share + 0.04
+    assert opt_edge < 0.2
+    assert opt_beyond >= paper_beyond + 0.3
+    assert opt_beyond >= 0.5
+    assert opt_all >= paper_all
 
 
-def test_default_mid_weight_is_a_positive_constant_and_is_stored():
+def test_default_eps_is_the_paper_setting_and_heldout_eps_is_the_opt_in():
     quotes, held = _book("bs", 0)
     result = SanosFitter(eta=0.1).fit(_market(quotes[~held]))
     assert result.detail["eps"] == DEFAULT_EPS
-    assert DEFAULT_EPS > PAPER_EPS > 0.0
+    assert DEFAULT_EPS == PAPER_EPS == 1e-8
+    assert HELDOUT_EPS == 0.01
+    assert HELDOUT_EPS > DEFAULT_EPS
     with pytest.raises(ValueError, match="eps must be positive"):
         SanosFitter(eps=0.0)
 
 
 @pytest.mark.parametrize("kind", ["bs", "heston"])
-@pytest.mark.parametrize("eps", [PAPER_EPS, DEFAULT_EPS])
+@pytest.mark.parametrize("eps", [DEFAULT_EPS, HELDOUT_EPS])
 def test_leave_strikes_out_fit_has_no_static_arbitrage(kind, eps):
     quotes, held = _book(kind, 1)
     surface = SanosFitter(eta=0.25, eps=eps).fit(_market(quotes[~held])).surface
