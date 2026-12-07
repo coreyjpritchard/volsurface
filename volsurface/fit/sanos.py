@@ -26,7 +26,10 @@ from volsurface.fit._lp import ConstraintList, solve_linear
 from volsurface.surface.sanos import SanosSurface, black_call
 
 PAPER_EPS = 1e-8
-"""The mid weight recommended in Remark 4.1 item 3. Any point inside the bid/ask is then about equally good."""
+"""The mid weight recommended in Remark 4.1 item 3.
+
+Any point inside the bid/ask is then about equally good.
+"""
 
 DEFAULT_EPS = PAPER_EPS
 """Default mid weight, equal to ``PAPER_EPS``. Existing callers keep the paper setting."""

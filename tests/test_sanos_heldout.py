@@ -28,7 +28,7 @@ _SEEDS = range(6)
 
 
 def _book(kind: str, seed: int) -> tuple[pd.DataFrame, np.ndarray]:
-    """Noisy out-of-the-money quotes, and a mask of the 20 percent of strikes per expiry left out of the fit."""
+    """Noisy out-of-the-money quotes, and a mask of the held-out strikes per expiry."""
     rng = np.random.default_rng(seed)
     model = Heston(v0=0.04, kappa=1.5, theta=0.04, xi=0.5, rho=-0.7)
     rows = []
@@ -82,7 +82,9 @@ def _market(quotes: pd.DataFrame) -> MarketData:
 
 def _normalised_bounds(quotes: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     parity = np.where(quotes["kind"] == "put", 1.0 - quotes["K"] / _FORWARD, 0.0)
-    return quotes["bid"].to_numpy() / _FORWARD + parity, quotes["ask"].to_numpy() / _FORWARD + parity
+    bid = quotes["bid"].to_numpy() / _FORWARD + parity
+    ask = quotes["ask"].to_numpy() / _FORWARD + parity
+    return bid, ask
 
 
 def _in_spread(surface, quotes: pd.DataFrame) -> np.ndarray:
@@ -103,7 +105,7 @@ def _beyond_last_quote(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
 
 
 def _edge_position(surface, quotes: pd.DataFrame) -> float:
-    """Mean |model - mid| / half-spread of the outermost training quote on each side of each expiry."""
+    """Mean |model - mid| / half-spread of the outermost training quotes."""
     lo, hi = _normalised_bounds(quotes)
     model = np.array(
         [float(surface.call([t], [k])[0, 0]) for t, k in zip(quotes["T"], quotes["k"], strict=True)]
@@ -138,7 +140,7 @@ def _fit_heldout(kind: str, eps: float, eta: float = 0.25):
 
 @pytest.mark.parametrize("kind", ["bs", "heston"])
 def test_heldout_eps_improves_beyond_last_quote_in_spread(kind):
-    """The opt-in mid weight raises the beyond-last-quote held-out share over the paper default."""
+    """The opt-in mid weight raises the beyond-last-quote held-out share."""
     opt_beyond, opt_edge, opt_all, n_beyond = _fit_heldout(kind, HELDOUT_EPS)
     paper_beyond, paper_edge, paper_all, _ = _fit_heldout(kind, DEFAULT_EPS)
     # Measured on these seeds at noise 0.5 percent and a 2 percent half-spread, eta 0.25:
