@@ -1,7 +1,9 @@
 """SANOS linear program, section 4.2 of arXiv:2601.11209.
 
-``docs/DESIGN.md`` section 18. The objective is Remark 4.1 item 3:
-``eps = 1e-8`` and ``w = 1/(ask - bid)``. ``omega = 0`` is the default.
+``docs/DESIGN.md`` section 18. The objective is Remark 4.1 item 3 with
+``w = 1/(ask - bid)``. The weight ``eps`` on the distance from the mid
+defaults to ``DEFAULT_EPS = 0.01``; the paper's small value is ``PAPER_EPS = 1e-8``
+(see ``SanosFitter``). ``omega = 0`` is the default.
 ``omega = 1`` is solved and labelled not guaranteed. Out-of-the-money quotes
 only. A call and a put at one normalised strike become one row, keeping the
 tighter bid and the tighter ask.
@@ -21,7 +23,13 @@ from volsurface.core.types import Curves, Domain, FitResult, MarketData
 from volsurface.fit._lp import ConstraintList, solve_linear
 from volsurface.surface.sanos import SanosSurface, black_call
 
-_EPS = 1e-8
+PAPER_EPS = 1e-8
+"""A negligible mid weight: any point inside the bid/ask is then about equally good."""
+DEFAULT_EPS = 0.01
+"""Mid weight used by default. With ``PAPER_EPS`` the linear programme has a large optimal face, and the
+solver returns a point that sits at the ask edge of the outermost quotes; held-out strikes beyond the last
+quote are then over-priced by about 10 percent. A mid weight of 1e-3 to 1 removes that and costs nothing
+in sample (``docs/notes/sanos_heldout_eps.md``)."""
 
 
 def project_marginal(weights: np.ndarray, strikes: np.ndarray) -> tuple[np.ndarray, float]:
@@ -223,6 +231,13 @@ class SanosFitter:
     ``dx`` is the largest gap, in normalised strike, before an interior
     strike is inserted. It is stored on ``FitResult.detail``.
 
+    ``eps`` is the weight of the distance from the mid in the objective
+    ``sum w (eps |C - c| + max(C - A, 0) + max(B - C, 0))``. The paper's
+    Remark 4.1 item 3 recommends a tiny value (``PAPER_EPS``, 1e-8). The default is
+    ``DEFAULT_EPS``, which keeps the fit inside every bid/ask it can reach and,
+    among those fits, picks the one nearest the mids. Pass ``eps=PAPER_EPS`` for
+    the paper's setting.
+
     The default solver is the HiGHS interior point method with crossover
     off. On the smooth SPX book the simplex run returns HiGHS status 15
     (model status unknown, primal feasible) and no solution vector.
@@ -233,6 +248,7 @@ class SanosFitter:
         *,
         eta: float = 0.0,
         omega: float = 0.0,
+        eps: float = DEFAULT_EPS,
         dx: float = 0.05,
         method: str = "highs-ipm",
         time_interp: str = "linear",
@@ -243,6 +259,9 @@ class SanosFitter:
             raise ValueError(f"omega must be 0 or 1, got {omega}")
         if dx <= 0.0:
             raise ValueError(f"dx must be positive, got {dx}")
+        if not eps > 0.0:
+            raise ValueError(f"eps must be positive, got {eps}")
+        self.eps = float(eps)
         self.eta = float(eta)
         self.omega = float(omega)
         self.dx = float(dx)
@@ -342,6 +361,7 @@ class SanosFitter:
         detail = {
             "objective": float(solved.fun),
             "dx": self.dx,
+            "eps": self.eps,
             "eta": self.eta,
             "omega": self.omega,
             "omega_label": label,
@@ -422,8 +442,8 @@ class SanosFitter:
                     np.concatenate([-row, [-1.0]]),
                     -bid,
                 )
-                cost[slack] = weight * _EPS
-                cost[slack + 1] = weight * _EPS
+                cost[slack] = weight * self.eps
+                cost[slack + 1] = weight * self.eps
                 cost[slack + 2] = weight
                 cost[slack + 3] = weight
                 quote_index.append(j)

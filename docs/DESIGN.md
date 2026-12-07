@@ -851,9 +851,15 @@ The objective is Remark 4.1 item 3. With mid `c`, bid `B`, and ask `A`,
 sum w (eps |C - c| + max(C - A, 0) + max(B - C, 0)),
 ```
 
-`eps = 1e-8`, and `w = 1 / (A - B)`. Only out-of-the-money quotes enter. A
-call and a put at the same normalised strike become one row, and the row
-keeps the tighter bid and the tighter ask.
+and `w = 1 / (A - B)`. Remark 4.1 item 3 recommends `eps = 1e-8`
+(`PAPER_EPS`). With a tiny `eps` every point inside the bid and ask is about equally good, the
+optimal face is large, and the solver returns a point at the ask edge of the
+outermost quotes. Strikes held out beyond the last quote are then priced about
+10 percent too high. The default is `DEFAULT_EPS = 0.01`; see
+`docs/notes/sanos_heldout_eps.md`. `SanosFitter(eps=PAPER_EPS)` restores the
+paper's setting. Only out-of-the-money quotes enter. A call and a put at the
+same normalised strike become one row, and the row keeps the tighter bid and
+the tighter ask.
 
 `V_j` is the at-the-money bid total variance. A cumulative maximum makes
 the sequence increasing, and each expiry that was raised is logged.
